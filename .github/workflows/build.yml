@@ -73,6 +73,11 @@ jobs:
   build-windows:
     needs: prepare-release
     runs-on: windows-latest
+    env:
+      # Stäng av GGML_NATIVE (annars kompileras ggml-cpu för byggserverns AVX-512/VNNI
+      # och kraschar tyst med SIGILL på laptops utan dessa instruktioner, även i CPU-läge).
+      # Pinar AVX2 + FMA + F16C som alla Intel/AMD-processorer sedan ~2013–2015 stöder.
+      TRANSCRIBE_CMAKE_ARGS: "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
