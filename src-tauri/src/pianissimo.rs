@@ -9,7 +9,10 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, Session, SessionOptions, TimestampKind};
+use transcribe_cpp::{
+    allowed_backends, device_count, init_backends_with, Backend, BackendMask, Model, ModelOptions,
+    RunOptions, Session, SessionOptions, TimestampKind,
+};
 
 /// Modell-ID för Pianissimo (GGUF).
 pub const ENGINE_ID: &str = "pianissimo";
@@ -77,25 +80,57 @@ pub struct Pianissimo {
 
 impl Pianissimo {
     /// Laddar `pianissimo-sv-Q8_0.gguf`. Med `use_gpu = true` väljs Vulkan (Windows) eller
-    /// Metal (macOS) automatiskt med CPU-fallback; med `use_gpu = false` körs ren CPU.
+    /// Metal (macOS) automatiskt med CPU-fallback; med `use_gpu = false` låses backend-masken
+    /// till ren CPU så att ingen grafikdrivrutin (t.ex. Vulkan) någonsin laddas eller probas.
     pub fn load(dir: &Path, use_gpu: bool, threads: usize) -> Result<Self> {
         let model_path = dir.join(MODEL_FILE);
+        let mask = if use_gpu {
+            BackendMask::ALL
+        } else {
+            BackendMask::CPU
+        };
+        crate::log_line(&format!(
+            "pianissimo: init_backends_with(use_gpu={use_gpu}, mask=0x{:x})",
+            mask.bits()
+        ));
+        if let Err(e) = init_backends_with(None::<&Path>, mask) {
+            // Om masken redan låstes tidigare i samma process fortsätter vi med önskad backend nedan.
+            crate::log_line(&format!(
+                "pianissimo: init_backends_with anmärkning (redan initierad?): {e}"
+            ));
+        }
+        crate::log_line(&format!(
+            "pianissimo: backends redo (allowed=0x{:x}, devices={})",
+            allowed_backends().bits(),
+            device_count()
+        ));
+
         let mut opts = ModelOptions::default();
         opts.backend = if use_gpu {
             Backend::Auto
         } else {
-            Backend::CpuAccel
+            Backend::Cpu
         };
 
+        crate::log_line(&format!(
+            "pianissimo: laddar modell {} (backend={:?})",
+            model_path.display(),
+            opts.backend
+        ));
         let model = Model::load_with(&model_path, &opts)
             .with_context(|| format!("Kunde inte ladda {}", model_path.display()))?;
         let backend_name = model.backend();
+        crate::log_line(&format!("pianissimo: modell laddad (aktiv backend={backend_name})"));
 
         let mut sess_opts = SessionOptions::default();
         sess_opts.n_threads = threads.clamp(1, 16) as i32;
         let session = model
             .session_with(&sess_opts)
             .context("Kunde inte skapa transkriberingssession")?;
+        crate::log_line(&format!(
+            "pianissimo: session skapad (n_threads={})",
+            sess_opts.n_threads
+        ));
 
         Ok(Self {
             session,
@@ -132,19 +167,29 @@ impl Pianissimo {
         run_opts.timestamps = TimestampKind::Word;
 
         let mut begin = 0usize;
+        let mut pass_no = 0usize;
         while begin < samples.len() {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
+            pass_no += 1;
             let end = (begin + PASS_SAMPLES).min(samples.len());
             let slice = &samples[begin..end];
             let pass_offset_ms = (begin as i64 * 1000) / RATE as i64;
             let pass_dur_ms = (slice.len() as i64 * 1000) / RATE as i64;
 
+            crate::log_line(&format!(
+                "pianissimo: pass {pass_no} startar ({:.1} s ljud)",
+                slice.len() as f64 / RATE as f64
+            ));
             let transcript = self
                 .session
                 .run(slice, &run_opts)
                 .context("Fel vid transkribering i transcribe.cpp")?;
+            crate::log_line(&format!(
+                "pianissimo: pass {pass_no} klar ({} ord)",
+                transcript.words.len()
+            ));
 
             if !transcript.words.is_empty() {
                 out.extend(self.group_words(&transcript.words, pass_offset_ms));

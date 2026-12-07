@@ -74,10 +74,10 @@ jobs:
     needs: prepare-release
     runs-on: windows-latest
     env:
-      # Stäng av GGML_NATIVE (annars kompileras ggml-cpu för byggserverns AVX-512/VNNI
-      # och kraschar tyst med SIGILL på laptops utan dessa instruktioner, även i CPU-läge).
-      # Pinar AVX2 + FMA + F16C som alla Intel/AMD-processorer sedan ~2013–2015 stöder.
-      TRANSCRIBE_CMAKE_ARGS: "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
+      # Stäng uttryckligen av GGML_NATIVE och alla AVX-512/VNNI/BMI2-tillägg (annars
+      # kompileras ggml-cpu för byggserverns processor och kraschar med SIGILL på laptops).
+      # Pinar ren AVX2 + FMA + F16C som alla Intel/AMD-processorer sedan ~2013–2015 stöder.
+      TRANSCRIBE_CMAKE_ARGS: "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=OFF -DGGML_AVX_VNNI=OFF -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -94,6 +94,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: win-avx2-v3
 
       - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
